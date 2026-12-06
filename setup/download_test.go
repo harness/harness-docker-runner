@@ -75,3 +75,51 @@ func TestDownloadFileKeepsExistingBinaryOnFailure(t *testing.T) {
 		t.Fatalf("existing binary was modified: %q", got)
 	}
 }
+
+func TestDownloadFileUnreachableServer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	url := srv.URL
+	srv.Close() // nothing listens on this address any more
+
+	dir := t.TempDir()
+	if err := downloadFile(url, dir, "tool"); err == nil {
+		t.Fatal("expected an error when the server is unreachable")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("expected no files, found %d", len(entries))
+	}
+}
+
+func TestDownloadFileMissingTargetDir(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+
+	if err := downloadFile(srv.URL, filepath.Join(t.TempDir(), "does-not-exist"), "tool"); err == nil {
+		t.Fatal("expected an error when the target directory does not exist")
+	}
+}
+
+func TestDownloadFileCannotReplaceDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("rename-over-directory semantics differ on Windows")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("x"))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	// A non-empty directory at the final path makes the rename fail.
+	if err := os.MkdirAll(filepath.Join(dir, "tool", "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := downloadFile(srv.URL, dir, "tool"); err == nil {
+		t.Fatal("expected an error when the target path is a non-empty directory")
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "tool" {
+		t.Fatalf("expected the temp file to be cleaned up, found %v", entries)
+	}
+}
