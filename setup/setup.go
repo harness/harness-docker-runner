@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/harness/harness-docker-runner/config"
 	"github.com/sirupsen/logrus"
@@ -218,9 +219,17 @@ func installEnvman(instanceInfo InstanceInfo, envmanBinaryURI string) {
 	}
 }
 
+// downloadTimeout bounds a whole binary download so a stalled server cannot hang setup.
+const downloadTimeout = 10 * time.Minute
+
+// downloadFile downloads url into targetDir/binary. The content is written to a
+// temporary file in the same directory and renamed into place only after the
+// download completed, so a failed or truncated download never leaves a partial
+// executable at the final path.
 func downloadFile(url string, targetDir string, binary string) error {
 	targetFile := filepath.Join(targetDir, binary)
-	resp, err := http.Get(url)
+	client := &http.Client{Timeout: downloadTimeout}
+	resp, err := client.Get(url)
 	if err != nil {
 		return fmt.Errorf("Failed to download: %v\n", err)
 	}
@@ -229,20 +238,26 @@ func downloadFile(url string, targetDir string, binary string) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("Download failed: %s\n", resp.Status)
 	}
-	out, err := os.Create(targetFile)
+	out, err := os.CreateTemp(targetDir, binary+".download-*")
 	if err != nil {
 		return fmt.Errorf("Failed to create file: %v\n", err)
 	}
-	defer out.Close()
+	tmpFile := out.Name()
+	defer os.Remove(tmpFile) // no-op after a successful rename
 
-	_, err = io.Copy(out, resp.Body)
-	if err != nil {
+	if _, err = io.Copy(out, resp.Body); err != nil {
+		out.Close()
+		return fmt.Errorf("Failed to save file: %v\n", err)
+	}
+	if err = out.Close(); err != nil {
 		return fmt.Errorf("Failed to save file: %v\n", err)
 	}
 
-	err = os.Chmod(targetFile, 0755)
-	if err != nil {
+	if err = os.Chmod(tmpFile, 0755); err != nil {
 		return fmt.Errorf("Failed to make file executable: %v\n", err)
+	}
+	if err = os.Rename(tmpFile, targetFile); err != nil {
+		return fmt.Errorf("Failed to install file: %v\n", err)
 	}
 
 	fmt.Printf("Binary downloaded and installed to %s\n", targetFile)

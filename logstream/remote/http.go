@@ -53,6 +53,7 @@ func NewHTTPClient(endpoint, accountID, token string, indirectUpload, skipverify
 		LogResilient:   resilient,
 	}
 	if skipverify {
+		logrus.Warnln("log service TLS certificate verification is disabled (skipverify)")
 		client.Client = &http.Client{
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse

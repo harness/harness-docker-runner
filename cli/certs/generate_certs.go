@@ -16,7 +16,11 @@ import (
 	"gopkg.in/alecthomas/kingpin.v2"
 )
 
-const certPermissions = os.FileMode(0600)
+const (
+	certPermissions = os.FileMode(0600)
+	// certDirPermissions keeps the directory holding the CA and server private keys owner-only.
+	certDirPermissions = os.FileMode(0700)
+)
 
 type certCommand struct {
 	certPath string
@@ -34,7 +38,7 @@ func generateCert(serverName, relPath string) error {
 		return errors.Wrap(err, "failed to generate certificate")
 	}
 
-	err = os.MkdirAll(relPath, os.ModePerm)
+	err = os.MkdirAll(relPath, certDirPermissions)
 	if err != nil {
 		return errors.Wrap(err, fmt.Sprintf("failed to create directory at path: %s", relPath))
 	}
