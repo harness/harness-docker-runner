@@ -34,6 +34,8 @@ type Engine struct {
 	pipelineConfig *spec.PipelineConfig
 	docker         *docker.Docker
 	mu             sync.Mutex
+	// runContainer runs a step that has an image. It is a field so tests can stand in for docker.
+	runContainer func(ctx context.Context, cfg *spec.PipelineConfig, step *spec.Step, output io.Writer, capture *spec.OutputCapture) (*runtime.State, error)
 }
 
 func NewEnv(opts docker.Opts) (*Engine, error) {
@@ -44,6 +46,7 @@ func NewEnv(opts docker.Opts) (*Engine, error) {
 	return &Engine{
 		pipelineConfig: &spec.PipelineConfig{},
 		docker:         d,
+		runContainer:   d.Run,
 	}, nil
 }
 
@@ -104,8 +107,17 @@ func (e *Engine) Run(ctx context.Context, step *spec.Step, output io.Writer, cap
 	if step.Image != "" {
 		stepPath = ToContainerPath
 	}
+	hostWorkspace := step.WorkingDir
 	step.WorkingDir = stepPath(step.WorkingDir)
 	step.Envs[HARNESS_WORKSPACE] = step.WorkingDir
+
+	// A shared state bundle file is written to a fresh directory in the stage workspace and removed
+	// when the step ends, whether it succeeded, failed or was canceled.
+	cleanupBundle, err := materializeSharedStateBundle(osruntime.GOOS, hostWorkspace, step, stepPath)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanupBundle()
 
 	// create files or folders specific to the step
 	if err := createFiles(step.Files); err != nil {
@@ -117,7 +129,7 @@ func (e *Engine) Run(ctx context.Context, step *spec.Step, output io.Writer, cap
 	}
 
 	if step.Image != "" {
-		return e.docker.Run(ctx, cfg, step, output, capture)
+		return e.runContainer(ctx, cfg, step, output, capture)
 	}
 
 	return exec.Run(ctx, step, output, capture)
