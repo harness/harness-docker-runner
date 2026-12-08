@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/harness/harness-docker-runner/config"
+	rerrors "github.com/harness/harness-docker-runner/errors"
 	"github.com/harness/harness-docker-runner/executor"
 	"github.com/harness/harness-docker-runner/pipeline"
 	"github.com/harness/harness-docker-runner/util"
@@ -64,6 +65,14 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 				v.Name = hv.HostPath.Name
 				v.Path = hv.HostPath.Path
 			}
+		}
+		// Refuse a step whose bundle file cannot be delivered before anything starts, so the
+		// manager sees a clear error instead of a plugin that cannot find its input.
+		if err := validateSharedStateBundleDelivery(&s.StartStepRequestConfig, hv.HostPath.Path, runtime.GOOS); err != nil {
+			logger.FromRequest(r).WithField("stage_id", s.StageRuntimeID).
+				WithField("step_id", s.ID).Errorln(err.Error())
+			WriteError(w, err)
+			return
 		}
 		if config.DelegateCapacity.Secret != "" {
 			updateDelegateCapacity(&s.StartStepRequestConfig)
@@ -117,6 +126,35 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 			WithField("time", time.Now().Format(time.RFC3339)).
 			Infoln("api: successfully completed step execution")
 	}
+}
+
+// validateSharedStateBundleDelivery checks that a step carrying a shared state bundle file can
+// actually receive it: the platform can enforce the file mode, the bytes match their digest, and a
+// container step mounts the stage workspace the file is written into. Steps without a bundle file
+// are never affected. The bundle bytes are never logged or included in the error.
+func validateSharedStateBundleDelivery(s *api.StartStepRequestConfig, workspace, goos string) error {
+	if err := engine.ValidateSharedStateBundle(goos, s.Files, s.Envs); err != nil {
+		return err
+	}
+	if !hasSharedStateBundleFile(s.Files) || s.Image == "" {
+		return nil
+	}
+	for _, v := range s.Volumes {
+		if v != nil && filepath.Clean(v.Path) == filepath.Clean(workspace) {
+			return nil
+		}
+	}
+	return &rerrors.BadRequestError{Msg: fmt.Sprintf(
+		"cannot deliver %s: the step does not mount the stage workspace %s", engine.SharedStateBundleFileName, workspace)}
+}
+
+func hasSharedStateBundleFile(files []*spec.File) bool {
+	for _, f := range files {
+		if engine.IsSharedStateBundleFile(f) {
+			return true
+		}
+	}
+	return false
 }
 
 func convert(err error) api.PollStepResponse {
