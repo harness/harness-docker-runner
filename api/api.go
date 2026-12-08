@@ -37,6 +37,9 @@ type (
 		GitInstalled    bool   `json:"git_installed"`
 		LiteEngineLog   string `json:"lite_engine_log"`
 		OK              bool   `json:"ok"`
+		// Capabilities lists optional features this runner supports, so a caller can gate on
+		// them instead of guessing from the version. Absent on runners that predate it.
+		Capabilities []string `json:"capabilities,omitempty"`
 	}
 
 	SetupRequest struct {

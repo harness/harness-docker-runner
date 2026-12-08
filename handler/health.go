@@ -6,8 +6,10 @@ package handler
 
 import (
 	"net/http"
+	"runtime"
 
 	"github.com/harness/harness-docker-runner/api"
+	"github.com/harness/harness-docker-runner/engine"
 	"github.com/harness/harness-docker-runner/setup"
 	"github.com/harness/harness-docker-runner/version"
 	"github.com/sirupsen/logrus"
@@ -26,7 +28,17 @@ func HandleHealth() http.HandlerFunc {
 			GitInstalled:    gitOK,
 			LiteEngineLog:   setup.GetLiteEngineLog(instanceInfo),
 			OK:              dockerOK && gitOK,
+			Capabilities:    capabilities(runtime.GOOS),
 		}
 		WriteJSON(w, response, http.StatusOK)
 	}
+}
+
+// capabilities lists the optional features a runner on goos supports.
+func capabilities(goos string) []string {
+	var caps []string
+	if engine.SharedStateBundleDeliverable(goos) {
+		caps = append(caps, engine.SharedStateBundleCapability)
+	}
+	return caps
 }
