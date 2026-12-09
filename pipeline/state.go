@@ -25,7 +25,6 @@ func GetSharedVolPath() string {
 
 // State stores the pipeline state.
 type State struct {
-<<<<<<< HEAD
 	volumes      []*spec.Volume
 	logConfig    api.LogConfig
 	tiConfig     tiCfg.Cfg
@@ -33,15 +32,7 @@ type State struct {
 	logClient    logstream.Client
 	network      string
 	logResilient bool
-=======
-	volumes   []*spec.Volume
-	logConfig api.LogConfig
-	tiConfig  tiCfg.Cfg
-	secrets   []string
-	logClient logstream.Client
-	network   string
-	biHost    BIHostState
->>>>>>> a5da662 (feat: [CI-26543]: Allocate dynamic host port for local BI cache-proxy)
+	biHost       BIHostState
 }
 
 func NewState() *State {
@@ -54,16 +45,12 @@ func NewState() *State {
 	}
 }
 
-<<<<<<< HEAD
-func (s *State) Set(volumes []*spec.Volume, secrets []string, logConfig api.LogConfig, tiConfig tiCfg.Cfg, network string, logResilient bool) { // nolint:gocritic
-=======
 // BIHost returns the host-only Build Intelligence state for this stage.
 func (s *State) BIHost() *BIHostState {
 	return &s.biHost
 }
 
-func (s *State) Set(volumes []*spec.Volume, secrets []string, logConfig api.LogConfig, tiConfig tiCfg.Cfg, network string) { // nolint:gocritic
->>>>>>> a5da662 (feat: [CI-26543]: Allocate dynamic host port for local BI cache-proxy)
+func (s *State) Set(volumes []*spec.Volume, secrets []string, logConfig api.LogConfig, tiConfig tiCfg.Cfg, network string, logResilient bool) { // nolint:gocritic
 	s.volumes = volumes
 	s.secrets = secrets
 	s.logConfig = logConfig
