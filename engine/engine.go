@@ -34,6 +34,29 @@ type Engine struct {
 	pipelineConfig *spec.PipelineConfig
 	docker         *docker.Docker
 	mu             sync.Mutex
+	onHostProcess  func(*os.Process)
+}
+
+// MergeEnvs merges env into the stage pipeline config so later steps inherit them.
+func (e *Engine) MergeEnvs(envs map[string]string) {
+	if len(envs) == 0 {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.pipelineConfig.Envs == nil {
+		e.pipelineConfig.Envs = make(map[string]string)
+	}
+	for k, v := range envs {
+		e.pipelineConfig.Envs[k] = v
+	}
+}
+
+// SetHostProcessTracker registers a callback invoked when a host process is started.
+func (e *Engine) SetHostProcessTracker(fn func(*os.Process)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.onHostProcess = fn
 }
 
 func NewEnv(opts docker.Opts) (*Engine, error) {
@@ -128,7 +151,10 @@ func (e *Engine) Run(ctx context.Context, step *spec.Step, output io.Writer, cap
 		return e.docker.Run(ctx, cfg, step, output, capture)
 	}
 
-	return exec.Run(ctx, step, output, capture)
+	e.mu.Lock()
+	tracker := e.onHostProcess
+	e.mu.Unlock()
+	return exec.Run(ctx, step, output, capture, tracker)
 }
 
 func createFiles(paths []*spec.File) error {

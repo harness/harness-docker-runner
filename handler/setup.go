@@ -118,6 +118,9 @@ func HandleSetup(config *config.Config) http.HandlerFunc {
 			StepExecutor: stepExecutor,
 			State:        state,
 		}
+		engine.SetHostProcessTracker(func(proc *os.Process) {
+			state.BIHost().TrackProcess(proc)
+		})
 
 		ex := executor.GetExecutor()
 		if err := ex.Add(id, stageData); err != nil {

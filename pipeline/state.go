@@ -31,6 +31,7 @@ type State struct {
 	secrets   []string
 	logClient logstream.Client
 	network   string
+	biHost    BIHostState
 }
 
 func NewState() *State {
@@ -41,6 +42,11 @@ func NewState() *State {
 		secrets:   make([]string, 0),
 		logClient: nil,
 	}
+}
+
+// BIHost returns the host-only Build Intelligence state for this stage.
+func (s *State) BIHost() *BIHostState {
+	return &s.biHost
 }
 
 func (s *State) Set(volumes []*spec.Volume, secrets []string, logConfig api.LogConfig, tiConfig tiCfg.Cfg, network string) { // nolint:gocritic
