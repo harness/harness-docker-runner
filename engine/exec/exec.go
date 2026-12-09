@@ -8,13 +8,14 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 
 	"github.com/drone/runner-go/pipeline/runtime"
 	"github.com/harness/harness-docker-runner/engine/spec"
 )
 
-func Run(ctx context.Context, step *spec.Step, output io.Writer, capture *spec.OutputCapture) (*runtime.State, error) {
+func Run(ctx context.Context, step *spec.Step, output io.Writer, capture *spec.OutputCapture, onStart ...func(*os.Process)) (*runtime.State, error) {
 	if len(step.Entrypoint) == 0 {
 		return nil, errors.New("step entrypoint cannot be empty")
 	}
@@ -39,6 +40,9 @@ func Run(ctx context.Context, step *spec.Step, output io.Writer, capture *spec.O
 
 	if err := cmd.Start(); err != nil {
 		return nil, err
+	}
+	if len(onStart) > 0 && onStart[0] != nil {
+		onStart[0](cmd.Process)
 	}
 
 	err := cmd.Wait()

@@ -89,6 +89,21 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 		// Append all secrets (including annotations token) to stage state for masking
 		stageData.State.AppendSecrets(s.Secrets)
 
+		// Host-only Build Intelligence: allocate a free localhost port once per stage and
+		// inject endpoints into every subsequent step (proxy + run/test clients).
+		biHost := stageData.State.BIHost()
+		if pipeline.IsBIHostMode(s.StartStepRequestConfig.Envs) {
+			if _, err := biHost.AllocatePort(); err != nil {
+				WriteError(w, err)
+				return
+			}
+		}
+		if port := biHost.Port(); port != 0 {
+			s.StartStepRequestConfig.Envs = pipeline.ApplyBIHostEnvs(s.StartStepRequestConfig.Envs, port)
+			stageData.Engine.MergeEnvs(pipeline.ApplyBIHostEnvs(nil, port))
+		}
+
+
 		// fmt.Printf("start step request config: %+v\n", s.StartStepRequestConfig)
 
 		ctx := r.Context()

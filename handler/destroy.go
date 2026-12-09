@@ -45,6 +45,7 @@ func HandleDestroy() http.HandlerFunc {
 
 		if d != nil {
 			logger.FromRequest(r).WithField("id", s.ID).Traceln("starting the destroy process")
+			d.State.BIHost().Cleanup()
 			if err := d.Engine.Destroy(r.Context()); err != nil {
 				WriteError(w, err)
 			} else {
