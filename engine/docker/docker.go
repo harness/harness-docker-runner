@@ -263,10 +263,19 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	return e.waitRetry(ctx, step.ID)
 }
 
-// ImageUser returns Config.User of a locally available image; it never pulls. It is empty when the
-// image does not set one.
-func (e *Docker) ImageUser(ctx context.Context, image string) (string, error) {
-	info, err := e.client.ImageInspect(ctx, image)
+// ImageUser returns Config.User of the step's image, pulling it first (with the step's registry
+// auth) when the step's pull policy would pull it or the image is absent. After a pull the policy
+// becomes IfNotPresent so create does not pull the image a second time. It is empty when the image
+// does not set a user.
+func (e *Docker) ImageUser(ctx context.Context, step *spec.Step, output io.Writer) (string, error) {
+	info, err := e.client.ImageInspect(ctx, step.Image)
+	if shouldPullImage(step) || (client.IsErrNotFound(err) && step.Pull != spec.PullNever) {
+		if err := e.pullImage(ctx, step, output); err != nil {
+			return "", err
+		}
+		step.Pull = spec.PullIfNotExists
+		info, err = e.client.ImageInspect(ctx, step.Image)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -276,12 +285,15 @@ func (e *Docker) ImageUser(ctx context.Context, image string) (string, error) {
 	return info.Config.User, nil
 }
 
-//
-// emulate docker commands
-//
+// shouldPullImage reports whether the pull policy asks for a pull regardless of a local copy:
+// when requested by the process configuration, or when the image is :latest.
+func shouldPullImage(step *spec.Step) bool {
+	return step.Pull == spec.PullAlways ||
+		(step.Pull == spec.PullDefault && image.IsLatest(step.Image))
+}
 
-func (e *Docker) create(ctx context.Context, pipelineConfig *spec.PipelineConfig, step *spec.Step, output io.Writer) error { // nolint:gocyclo
-	// create pull options with encoded authorization credentials.
+// pullImage pulls the step's image with its registry credentials and copies the progress to output.
+func (e *Docker) pullImage(ctx context.Context, step *spec.Step, output io.Writer) error {
 	pullopts := dockerimage.PullOptions{}
 	if step.Auth != nil {
 		pullopts.RegistryAuth = auths.Header(
@@ -289,26 +301,31 @@ func (e *Docker) create(ctx context.Context, pipelineConfig *spec.PipelineConfig
 			step.Auth.Password,
 		)
 	}
+	rc, err := e.client.ImagePull(ctx, step.Image, pullopts)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if e.hidePull {
+		if _, err := io.Copy(io.Discard, rc); err != nil {
+			logrus.WithField("error", err).Warnln("failed to discard image pull logs")
+		}
+	} else if err := jsonmessage.Copy(rc, output); err != nil {
+		logrus.WithField("error", err).Warnln("failed to output image pull logs")
+	}
+	return nil
+}
 
+//
+// emulate docker commands
+//
+
+func (e *Docker) create(ctx context.Context, pipelineConfig *spec.PipelineConfig, step *spec.Step, output io.Writer) error { // nolint:gocyclo
 	// automatically pull the latest version of the image if requested
 	// by the process configuration, or if the image is :latest
-	if step.Pull == spec.PullAlways ||
-		(step.Pull == spec.PullDefault && image.IsLatest(step.Image)) {
-		rc, pullerr := e.client.ImagePull(ctx, step.Image, pullopts)
-		if pullerr == nil {
-			if e.hidePull {
-				if _, err := io.Copy(io.Discard, rc); err != nil {
-					logrus.WithField("error", err).Warnln("failed to discard image pull logs")
-				}
-			} else {
-				if err := jsonmessage.Copy(rc, output); err != nil {
-					logrus.WithField("error", err).Warnln("failed to output image pull logs")
-				}
-			}
-			rc.Close()
-		}
-		if pullerr != nil {
-			return pullerr
+	if shouldPullImage(step) {
+		if err := e.pullImage(ctx, step, output); err != nil {
+			return err
 		}
 	}
 
@@ -323,21 +340,9 @@ func (e *Docker) create(ctx context.Context, pipelineConfig *spec.PipelineConfig
 	// automatically pull and try to re-create the image if the
 	// failure is caused because the image does not exist.
 	if client.IsErrNotFound(err) && step.Pull != spec.PullNever {
-		rc, pullerr := e.client.ImagePull(ctx, step.Image, pullopts)
-		if pullerr != nil {
-			return pullerr
+		if err := e.pullImage(ctx, step, output); err != nil {
+			return err
 		}
-
-		if e.hidePull {
-			if _, cerr := io.Copy(io.Discard, rc); cerr != nil {
-				logrus.WithField("error", cerr).Warnln("failed to discard image pull logs")
-			}
-		} else {
-			if cerr := jsonmessage.Copy(rc, output); cerr != nil {
-				logrus.WithField("error", cerr).Warnln("failed to copy image pull logs to output")
-			}
-		}
-		rc.Close()
 
 		// once the image is successfully pulled we attempt to
 		// re-create the container.

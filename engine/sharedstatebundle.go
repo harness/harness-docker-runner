@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -209,16 +210,16 @@ type stepOwner struct {
 }
 
 // resolveStepOwner returns the owner for the step's bundle: the step's user setting, else the image
-// Config.User (from imageUser, which needs an image inspect). It returns nil when the step runs as
+// Config.User (from imageUser, which pulls the image first if needed). It returns nil when the step runs as
 // the image default root or when the user cannot be resolved to numbers; the latter is logged
 // because the file then keeps the runner's ownership and a rootless step cannot read it.
 // Accepted forms are "uid" and "uid:gid"; a bare uid uses the same number as gid. A name cannot be
 // resolved without the image's /etc/passwd, so "name" and "name:group" fall back.
-func resolveStepOwner(ctx context.Context, step *spec.Step, imageUser func(context.Context, string) (string, error)) *stepOwner {
+func resolveStepOwner(ctx context.Context, step *spec.Step, output io.Writer, imageUser func(context.Context, *spec.Step, io.Writer) (string, error)) *stepOwner {
 	user, source := step.User, "step user"
 	if user == "" && step.Image != "" && imageUser != nil {
 		var err error
-		if user, err = imageUser(ctx, step.Image); err != nil {
+		if user, err = imageUser(ctx, step, output); err != nil {
 			logrus.WithError(err).WithField("step_id", step.ID).
 				Warnln("could not inspect the image user; shared state bundle keeps the runner's ownership")
 			return nil

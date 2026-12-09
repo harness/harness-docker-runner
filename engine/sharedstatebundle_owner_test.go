@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -15,14 +17,14 @@ import (
 )
 
 func TestResolveStepOwner(t *testing.T) {
-	image := func(user string, err error) func(context.Context, string) (string, error) {
-		return func(context.Context, string) (string, error) { return user, err }
+	image := func(user string, err error) func(context.Context, *spec.Step, io.Writer) (string, error) {
+		return func(context.Context, *spec.Step, io.Writer) (string, error) { return user, err }
 	}
 	tests := []struct {
 		name      string
 		user      string
 		imageName string
-		imageUser func(context.Context, string) (string, error)
+		imageUser func(context.Context, *spec.Step, io.Writer) (string, error)
 		want      *stepOwner
 	}{
 		{name: "step uid", user: "1000", want: &stepOwner{1000, 1000}},
@@ -41,7 +43,7 @@ func TestResolveStepOwner(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			step := &spec.Step{ID: "step-1", User: tt.user, Image: tt.imageName}
-			assert.Equal(t, tt.want, resolveStepOwner(context.Background(), step, tt.imageUser))
+			assert.Equal(t, tt.want, resolveStepOwner(context.Background(), step, io.Discard, tt.imageUser))
 		})
 	}
 }
@@ -75,6 +77,8 @@ func TestMaterializeSharedStateBundleOwner(t *testing.T) {
 			}
 			fixture := loadBundleFixture(t, "bundle-basic")
 			workspace := t.TempDir()
+			// t.TempDir's parent is 0700; a step running as another uid must reach the workspace.
+			require.NoError(t, os.Chmod(filepath.Dir(workspace), 0755))
 			step := bundleStep("step-1", workspace, fixture)
 
 			cleanup, err := materializeSharedStateBundle("linux", workspace, step, identityPath, tt.owner)
@@ -99,8 +103,21 @@ func TestMaterializeSharedStateBundleOwner(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0700), dirInfo.Mode().Perm())
 
-			// The step's uid owns the directory and file, so it can read the file and, holding write
-			// access to the directory, delete it. When the owner is the runner itself, prove it directly.
+			// Prove the step's uid can read the file and delete it, by running as that uid.
+			if isRoot && tt.owner == rootless {
+				asUser := func(name string, args ...string) ([]byte, error) {
+					cmd := exec.Command(name, args...)
+					cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(rootless.uid), Gid: uint32(rootless.gid)}}
+					return cmd.CombinedOutput()
+				}
+				out, err := asUser("cat", path)
+				require.NoError(t, err, string(out))
+				assert.Equal(t, fixture.data, string(out))
+				out, err = asUser("rm", path)
+				require.NoError(t, err, string(out))
+				_, err = os.Stat(path)
+				assert.True(t, os.IsNotExist(err))
+			}
 			if *want == *self {
 				data, err := os.ReadFile(path)
 				require.NoError(t, err)
