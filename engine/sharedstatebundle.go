@@ -1,12 +1,15 @@
 package engine
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/harness/harness-docker-runner/engine/spec"
 	rerrors "github.com/harness/harness-docker-runner/errors"
@@ -112,7 +115,10 @@ func sharedStateBundleDigest(data string) string {
 // neither create the parent directory nor skip an existing path), and points the step's path
 // variable at it. The returned cleanup removes the unique directory and is safe to call more than
 // once. stepPath converts the host path to the path the step process sees.
-func materializeSharedStateBundle(goos, root string, step *spec.Step, stepPath func(string) string) (func(), error) {
+//
+// owner, when set, is the uid:gid the step runs as; the directory and file are chowned to it so a
+// rootless step container can read and delete the file (see resolveStepOwner).
+func materializeSharedStateBundle(goos, root string, step *spec.Step, stepPath func(string) string, owner *stepOwner) (func(), error) {
 	noop := func() {}
 	bundles, others := splitSharedStateBundleFiles(step.Files)
 	if len(bundles) == 0 {
@@ -131,6 +137,13 @@ func materializeSharedStateBundle(goos, root string, step *spec.Step, stepPath f
 	if err := os.MkdirAll(parent, 0700); err != nil { // nolint:gomnd
 		return noop, errors.Wrap(err, "failed to create the shared state bundle directory")
 	}
+	// A rootless step must traverse the parents to reach its own directory. They only hold
+	// randomly named children, so execute-only access reveals nothing.
+	for _, d := range []string{parent, filepath.Dir(parent)} {
+		if err := os.Chmod(d, 0711); err != nil { // nolint:gomnd
+			return noop, errors.Wrap(err, "failed to set permissions on the shared state bundle parent directory")
+		}
+	}
 	dir, err := os.MkdirTemp(parent, sharedStateBundleDirTpl)
 	if err != nil {
 		return noop, errors.Wrap(err, "failed to create a unique shared state bundle directory")
@@ -139,6 +152,11 @@ func materializeSharedStateBundle(goos, root string, step *spec.Step, stepPath f
 
 	path := filepath.Join(dir, SharedStateBundleFileName)
 	if err := writeSharedStateBundle(path, bundle.Data); err != nil {
+		cleanup()
+		return noop, err
+	}
+	// chown after writing: the directory is only reachable by the runner until the file is final.
+	if err := chownSharedStateBundle(step.ID, owner, dir, path); err != nil {
 		cleanup()
 		return noop, err
 	}
@@ -183,4 +201,65 @@ func removeSharedStateBundleDir(dir string) {
 		// the file holds other workspaces' outputs, so say loudly that it is still there.
 		logrus.WithError(err).WithField("path", dir).Errorln("could not remove shared state bundle directory")
 	}
+}
+
+// stepOwner is the uid:gid a step container runs as.
+type stepOwner struct {
+	uid, gid int
+}
+
+// resolveStepOwner returns the owner for the step's bundle: the step's user setting, else the image
+// Config.User (from imageUser, which needs an image inspect). It returns nil when the step runs as
+// the image default root or when the user cannot be resolved to numbers; the latter is logged
+// because the file then keeps the runner's ownership and a rootless step cannot read it.
+// Accepted forms are "uid" and "uid:gid"; a bare uid uses the same number as gid. A name cannot be
+// resolved without the image's /etc/passwd, so "name" and "name:group" fall back.
+func resolveStepOwner(ctx context.Context, step *spec.Step, imageUser func(context.Context, string) (string, error)) *stepOwner {
+	user, source := step.User, "step user"
+	if user == "" && step.Image != "" && imageUser != nil {
+		var err error
+		if user, err = imageUser(ctx, step.Image); err != nil {
+			logrus.WithError(err).WithField("step_id", step.ID).
+				Warnln("could not inspect the image user; shared state bundle keeps the runner's ownership")
+			return nil
+		}
+		source = "image Config.User"
+	}
+	if user == "" {
+		return nil
+	}
+	userPart, groupPart, hasGroup := strings.Cut(user, ":")
+	uid, err := strconv.ParseUint(userPart, 10, 31)
+	if err != nil {
+		logrus.WithField("step_id", step.ID).WithField("user", user).WithField("source", source).
+			Warnln("user is not numeric and cannot be resolved without the image's /etc/passwd; shared state bundle keeps the runner's ownership")
+		return nil
+	}
+	gid := uid
+	if hasGroup {
+		if g, err := strconv.ParseUint(groupPart, 10, 31); err == nil {
+			gid = g
+		}
+	}
+	return &stepOwner{uid: int(uid), gid: int(gid)}
+}
+
+// chownSharedStateBundle hands dir and path to owner. Changing ownership needs root or CAP_CHOWN; a
+// runner without it logs the failure and leaves the runner's ownership, which still works for a
+// step running as the runner's own uid. The file contents are never logged.
+func chownSharedStateBundle(stepID string, owner *stepOwner, dir, path string) error {
+	if owner == nil || (owner.uid == os.Getuid() && owner.gid == os.Getgid()) {
+		return nil
+	}
+	for _, p := range []string{dir, path} {
+		if err := os.Chown(p, owner.uid, owner.gid); err != nil {
+			if errors.Is(err, syscall.EPERM) {
+				logrus.WithError(err).WithField("step_id", stepID).WithField("uid", owner.uid).WithField("gid", owner.gid).
+					Errorln("runner lacks root or CAP_CHOWN; shared state bundle keeps the runner's ownership and a rootless step cannot read it")
+				return nil
+			}
+			return errors.Wrap(err, "failed to change the owner of the shared state bundle")
+		}
+	}
+	return nil
 }

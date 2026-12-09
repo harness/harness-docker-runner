@@ -35,6 +35,8 @@ type Engine struct {
 	docker         *docker.Docker
 	mu             sync.Mutex
 	// runContainer runs a step that has an image. It is a field so tests can stand in for docker.
+	// imageUser returns an image's Config.User. Nil when docker is not available.
+	imageUser    func(ctx context.Context, image string) (string, error)
 	runContainer func(ctx context.Context, cfg *spec.PipelineConfig, step *spec.Step, output io.Writer, capture *spec.OutputCapture) (*runtime.State, error)
 }
 
@@ -47,6 +49,7 @@ func NewEnv(opts docker.Opts) (*Engine, error) {
 		pipelineConfig: &spec.PipelineConfig{},
 		docker:         d,
 		runContainer:   d.Run,
+		imageUser:      d.ImageUser,
 	}, nil
 }
 
@@ -113,7 +116,7 @@ func (e *Engine) Run(ctx context.Context, step *spec.Step, output io.Writer, cap
 
 	// A shared state bundle file is written to a fresh directory in the stage workspace and removed
 	// when the step ends, whether it succeeded, failed or was canceled.
-	cleanupBundle, err := materializeSharedStateBundle(osruntime.GOOS, hostWorkspace, step, stepPath)
+	cleanupBundle, err := materializeSharedStateBundle(osruntime.GOOS, hostWorkspace, step, stepPath, e.stepOwner(ctx, step))
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +136,14 @@ func (e *Engine) Run(ctx context.Context, step *spec.Step, output io.Writer, cap
 	}
 
 	return exec.Run(ctx, step, output, capture)
+}
+
+// stepOwner returns the uid:gid the step runs as, but only for a step that carries a bundle file.
+func (e *Engine) stepOwner(ctx context.Context, step *spec.Step) *stepOwner {
+	if bundles, _ := splitSharedStateBundleFiles(step.Files); len(bundles) == 0 {
+		return nil
+	}
+	return resolveStepOwner(ctx, step, e.imageUser)
 }
 
 // stepEnvs builds the environment of a step from the stage envs and the step

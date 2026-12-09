@@ -156,7 +156,7 @@ func TestMaterializeSharedStateBundle(t *testing.T) {
 			keep := &spec.File{Path: filepath.Join(workspace, "other.txt"), Mode: 0600, Data: "keep"}
 			step := bundleStep("step-1", workspace, fixture, keep)
 
-			cleanup, err := materializeSharedStateBundle("linux", workspace, step, identityPath)
+			cleanup, err := materializeSharedStateBundle("linux", workspace, step, identityPath, nil)
 			require.NoError(t, err)
 
 			path := step.Envs[SharedStateBundlePathEnv]
@@ -197,7 +197,7 @@ func TestMaterializeSharedStateBundleStepPathConversion(t *testing.T) {
 	workspace := t.TempDir()
 	step := bundleStep("step-1", workspace, fixture)
 
-	cleanup, err := materializeSharedStateBundle("linux", workspace, step, func(p string) string { return "container:" + p })
+	cleanup, err := materializeSharedStateBundle("linux", workspace, step, func(p string) string { return "container:" + p }, nil)
 	require.NoError(t, err)
 	defer cleanup()
 
@@ -212,7 +212,7 @@ func TestMaterializeSharedStateBundleWithoutBundle(t *testing.T) {
 	other := &spec.File{Path: filepath.Join(workspace, "a.txt"), Mode: 0600, Data: "a"}
 	step := &spec.Step{ID: "s", WorkingDir: workspace, Files: []*spec.File{other}, Envs: map[string]string{"A": "b"}}
 
-	cleanup, err := materializeSharedStateBundle("linux", workspace, step, identityPath)
+	cleanup, err := materializeSharedStateBundle("linux", workspace, step, identityPath, nil)
 	require.NoError(t, err)
 	cleanup()
 
@@ -261,7 +261,7 @@ func TestMaterializeSharedStateBundleRejects(t *testing.T) {
 			}
 			filesBefore := append([]*spec.File(nil), step.Files...)
 
-			cleanup, err := materializeSharedStateBundle(tt.goos, workspace, step, identityPath)
+			cleanup, err := materializeSharedStateBundle(tt.goos, workspace, step, identityPath, nil)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
 			assert.NotContains(t, err.Error(), fixture.data)
@@ -283,9 +283,9 @@ func TestMaterializeSharedStateBundleIsUniquePerStep(t *testing.T) {
 	// same step ID twice is a retry; a different workspace content is a later stage's step
 	retryA := bundleStep("same-id", workspace, first)
 	retryB := bundleStep("same-id", workspace, second)
-	cleanupA, err := materializeSharedStateBundle("linux", workspace, retryA, identityPath)
+	cleanupA, err := materializeSharedStateBundle("linux", workspace, retryA, identityPath, nil)
 	require.NoError(t, err)
-	cleanupB, err := materializeSharedStateBundle("linux", workspace, retryB, identityPath)
+	cleanupB, err := materializeSharedStateBundle("linux", workspace, retryB, identityPath, nil)
 	require.NoError(t, err)
 
 	pathA, pathB := retryA.Envs[SharedStateBundlePathEnv], retryB.Envs[SharedStateBundlePathEnv]
@@ -313,7 +313,7 @@ func TestMaterializeSharedStateBundleIsUniquePerStep(t *testing.T) {
 
 	// a later step without a bundle sees no file and no path variable
 	plain := &spec.Step{ID: "later", WorkingDir: workspace, Envs: map[string]string{}}
-	cleanupPlain, err := materializeSharedStateBundle("linux", workspace, plain, identityPath)
+	cleanupPlain, err := materializeSharedStateBundle("linux", workspace, plain, identityPath, nil)
 	require.NoError(t, err)
 	cleanupPlain()
 	assert.NotContains(t, plain.Envs, SharedStateBundlePathEnv)

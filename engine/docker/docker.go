@@ -263,6 +263,19 @@ func (e *Docker) Run(ctx context.Context, pipelineConfig *spec.PipelineConfig, s
 	return e.waitRetry(ctx, step.ID)
 }
 
+// ImageUser returns Config.User of a locally available image; it never pulls. It is empty when the
+// image does not set one.
+func (e *Docker) ImageUser(ctx context.Context, image string) (string, error) {
+	info, err := e.client.ImageInspect(ctx, image)
+	if err != nil {
+		return "", err
+	}
+	if info.Config == nil {
+		return "", nil
+	}
+	return info.Config.User, nil
+}
+
 //
 // emulate docker commands
 //
