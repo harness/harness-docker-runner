@@ -79,16 +79,11 @@ func executeRunTestStep(ctx context.Context, engine *engine.Engine, r *api.Start
 
 	exited, err := engine.Run(ctx, step, out, capture)
 	timeTakenMs := time.Since(start).Milliseconds()
-	collectTestReportsAndCallgraph(ctx, log, r, step.Name, start, tiConfig, telemetry, cgDir)
+	summaryOutputs := collectTestReportsAndCallgraph(ctx, log, r, step.Name, start, tiConfig, telemetry, cgDir)
 
 	// Parse and upload savings to TI
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, r.Envs, telemetry, r.Kind.String())
 
-	summaryOutputs := make(map[string]string)
-	reportSaveErr := report.SaveReportSummaryToOutputs(ctx, tiConfig, step.Name, summaryOutputs, log, r.Envs)
-	if reportSaveErr != nil {
-		log.Warnf("Error while saving report summary to outputs %s", reportSaveErr.Error())
-	}
 	leSummaryOutputV2 := report.GetSummaryOutputsV2(summaryOutputs, r.Envs)
 	summaryOutputsV2 := convertOutputV2(leSummaryOutputV2)
 
@@ -103,10 +98,8 @@ func executeRunTestStep(ctx context.Context, engine *engine.Engine, r *api.Start
 				outputs, outputErr = fetchOutputVariables(outputFile, out, false) // nolint:govet
 			}
 
-			if report.TestSummaryAsOutputEnabled(r.Envs) && len(summaryOutputs) > 0 {
-				for k, v := range summaryOutputs {
-					outputs[k] = v
-				}
+			if report.TestSummaryAsOutputEnabled(r.Envs) {
+				outputs = mergeSummaryOutputs(outputs, summaryOutputs)
 			}
 
 			outputsV2 := []*api.OutputV2{}
@@ -134,10 +127,8 @@ func executeRunTestStep(ctx context.Context, engine *engine.Engine, r *api.Start
 			} else {
 				outputs, outputErr = fetchOutputVariables(outputFile, out, false) // nolint:govet
 			}
-			if len(summaryOutputs) != 0 && report.TestSummaryAsOutputEnabled(r.Envs) {
-				for k, v := range summaryOutputs {
-					outputs[k] = v
-				}
+			if report.TestSummaryAsOutputEnabled(r.Envs) {
+				outputs = mergeSummaryOutputs(outputs, summaryOutputs)
 			}
 			return exited, outputs, artifact, nil, string(optimizationState), telemetry, outputErr
 		}
