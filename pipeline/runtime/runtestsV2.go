@@ -103,17 +103,12 @@ func executeRunTestsV2Step(ctx context.Context, engine *engine.Engine, r *api.St
 		// If there are no paths specified, set Paths[0] to include all XML files and all TRX files
 		r.TestReport.Junit.Paths = []string{"**/*.xml", "**/*.trx"}
 	}
-	collectTestReportsAndCallgraph(ctx, log, r, step.Name, start, tiConfig, telemetry, outDir)
+	summaryOutputs := collectTestReportsAndCallgraph(ctx, log, r, step.Name, start, tiConfig, telemetry, outDir)
 
 	// Parse and upload savings to TI
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, r.Envs, telemetry, r.Kind.String())
 
 	artifact, _ := fetchArtifactDataFromArtifactFile(artifactFile, out)
-	summaryOutputs := make(map[string]string)
-	reportSaveErr := report.SaveReportSummaryToOutputs(ctx, tiConfig, step.Name, summaryOutputs, log, r.Envs)
-	if reportSaveErr != nil {
-		log.Errorf("Error while saving report summary to outputs %s", reportSaveErr.Error())
-	}
 	leSummaryOutputsV2 := report.GetSummaryOutputsV2(summaryOutputs, r.Envs)
 	summaryOutputsV2 := convertOutputV2(leSummaryOutputsV2)
 	if exited != nil && exited.Exited && exited.ExitCode == 0 {

@@ -89,9 +89,7 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	exited, err := engine.Run(ctx, step, out, capture)
 	timeTakenMs := time.Since(start).Milliseconds()
 	logrus.WithField("step_id", r.ID).WithField("stage_id", r.StageRuntimeID).Traceln("completed step run")
-	if _, rerr := report.ParseAndUploadTests(ctx, r.TestReport, r.WorkingDir, step.Name, log, time.Now(), tiConfig, &telemetry.TestIntelligenceMetaData, r.Envs); rerr != nil {
-		logrus.WithError(rerr).WithField("step", step.Name).Errorln("failed to upload report")
-	}
+	summaryOutputs := parseUploadAndSummarize(ctx, log, r, step.Name, tiConfig, telemetry)
 
 	// Parse and upload savings to TI
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, r.Envs, telemetry, r.Kind.String())
@@ -105,13 +103,6 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	}
 
 	artifact, _ := fetchArtifactDataFromArtifactFile(artifactFile, out)
-	summaryOutputs := make(map[string]string)
-	if r.TestReport.Junit.Paths != nil && len(r.TestReport.Junit.Paths) > 0 {
-		reportSaveErr := report.SaveReportSummaryToOutputs(ctx, tiConfig, step.Name, summaryOutputs, log, r.Envs)
-		if reportSaveErr == nil && report.TestSummaryAsOutputEnabled(r.Envs) {
-			log.Info("Test summary set as output variables")
-		}
-	}
 	leSummaryOutputsV2 := report.GetSummaryOutputsV2(summaryOutputs, r.Envs)
 	summaryOutputsV2 := convertOutputV2(leSummaryOutputsV2)
 
