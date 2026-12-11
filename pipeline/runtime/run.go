@@ -30,6 +30,9 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	start := time.Now()
 	telemetry := &types.TelemetryData{}
 	step := toStep(r)
+	// Before anything that can return early: a failed run leaves no receipt,
+	// and the executor still reads whatever a previous attempt left behind.
+	removeStaleGitCloneMetadata(r.ID)
 	step.Command = r.Run.Command
 	step.Entrypoint = r.Run.Entrypoint
 
@@ -86,13 +89,7 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	artifactFile := fmt.Sprintf("%s/%s-artifact", pipeline.GetSharedVolPath(), step.ID)
 	step.Envs["PLUGIN_ARTIFACT_FILE"] = stepPath(step, artifactFile)
 
-	// The executor owns the git clone metadata file contract: drone-git
-	// writes {"repoUrl","commitSha"} here and the executor reads it after the step
-	// exits. Not registered for temp-file cleanup — it is read post-run.
-	if _, found := step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"]; !found {
-		gitCloneMetadataFile := fmt.Sprintf("%s/%s-git-clone-metadata.json", pipeline.GetSharedVolPath(), step.ID)
-		step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"] = stepPath(step, gitCloneMetadataFile)
-	}
+	injectGitCloneMetadataFileEnv(step)
 
 	exited, err := engine.Run(ctx, step, out, capture)
 	timeTakenMs := time.Since(start).Milliseconds()

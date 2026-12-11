@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -151,11 +153,13 @@ func TestExecuteRunStep_SetsGitCloneMetadataFileEnvWhenMissing(t *testing.T) {
 	assert.Equal(t, gitCloneReceiptPath(id), req.Envs["HARNESS_GIT_CLONE_METADATA_FILE"])
 }
 
-func TestExecuteRunStep_DoesNotOverwriteGitCloneMetadataFileEnv(t *testing.T) {
+func TestExecuteRunStep_OverwritesPresetGitCloneMetadataFileEnv(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	id := "gc-env-overwrite"
 	preset := "/custom/path/receipt.json"
 	req := &api.StartStepRequest{
 		StartStepRequestConfig: api.StartStepRequestConfig{
-			ID:                        "gc-env-keep",
+			ID:                        id,
 			Kind:                      api.Run,
 			Envs:                      map[string]string{"HARNESS_GIT_CLONE_METADATA_FILE": preset},
 			ShowScriptInExecutionLogs: hideScript(),
@@ -168,7 +172,8 @@ func TestExecuteRunStep_DoesNotOverwriteGitCloneMetadataFileEnv(t *testing.T) {
 
 	_, _, _, _, _, _, err := executeRunStep(context.Background(), hostEngine(t), req, io.Discard, newTestTiConfig("p", "s"), nil)
 	require.NoError(t, err)
-	assert.Equal(t, preset, req.Envs["HARNESS_GIT_CLONE_METADATA_FILE"])
+	// A preset env is untrusted: the producer must write where the host reader looks.
+	assert.Equal(t, gitCloneReceiptPath(id), req.Envs["HARNESS_GIT_CLONE_METADATA_FILE"])
 }
 
 func TestStartStep_PollCarriesGitCloneMetadataWrittenToEnvPath(t *testing.T) {
@@ -236,4 +241,255 @@ func startAndPoll(t *testing.T, req *api.StartStepRequest) *api.PollStepResponse
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	return resp
+}
+
+func TestReadGitCloneMetadata_ReadsEngineOwnedPathOnly(t *testing.T) {
+	// A receipt at a non-engine path is invisible even when it exists.
+	custom := filepath.Join(t.TempDir(), "custom-receipt.json")
+	require.NoError(t, os.WriteFile(custom, []byte(sampleGitCloneReceipt), 0o600))
+	assert.Empty(t, readGitCloneMetadata("gc-custom"))
+
+	writeGitCloneReceipt(t, "gc-owned", sampleGitCloneReceipt)
+	assert.Equal(t, sampleGitCloneReceipt, readGitCloneMetadata("gc-owned"))
+}
+
+func TestReadGitCloneMetadata_RejectsSymlink(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	secret := filepath.Join(t.TempDir(), "host-secret")
+	require.NoError(t, os.WriteFile(secret, []byte("host-secret-bytes"), 0o600))
+	link := gitCloneReceiptPath("gc-symlink")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+	assert.Empty(t, readGitCloneMetadata("gc-symlink"))
+}
+
+func TestReadGitCloneMetadata_RejectsNamedPipe(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		t.Skipf("mkfifo unavailable: %v", err)
+	}
+	path := gitCloneReceiptPath("gc-fifo")
+	// The shared path is fixed, so clear anything an interrupted run left behind.
+	_ = os.Remove(path)
+	t.Cleanup(func() { _ = os.Remove(path) })
+	if out, err := exec.CommandContext(t.Context(), mkfifo, path).CombinedOutput(); err != nil {
+		t.Fatalf("mkfifo failed: %v: %s", err, out)
+	}
+	assert.Empty(t, readGitCloneMetadata("gc-fifo"))
+	_, err = os.Lstat(path)
+	assert.True(t, os.IsNotExist(err), "named pipe receipt must be removed")
+}
+
+func TestReadGitCloneMetadata_RejectsStepIDPathEscape(t *testing.T) {
+	shared := pipeline.GetSharedVolPath()
+	require.NoError(t, os.MkdirAll(shared, 0o755))
+	escaped := filepath.Clean(filepath.Join(shared, "..", "escape-git-clone-metadata.json"))
+	require.NoError(t, os.WriteFile(escaped, []byte("should-not-be-read"), 0o600))
+	t.Cleanup(func() { _ = os.Remove(escaped) })
+	assert.Empty(t, readGitCloneMetadata("../escape"))
+}
+
+func TestReadGitCloneMetadata_RejectsNestedStepID(t *testing.T) {
+	shared := pipeline.GetSharedVolPath()
+	require.NoError(t, os.MkdirAll(shared, 0o755))
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(outside, "step1"+gitCloneMetadataFileSuffix), []byte("host-secret-bytes"), 0o600))
+	link := filepath.Join(shared, "sub")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks not permitted: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+
+	assert.Empty(t, readGitCloneMetadata("sub/step1"))
+}
+
+func TestReadGitCloneMetadata_RejectsOversizedFile(t *testing.T) {
+	huge := strings.Repeat("x", maxGitCloneMetadataBytes+1)
+	writeGitCloneReceipt(t, "gc-huge", huge)
+	assert.Empty(t, readGitCloneMetadata("gc-huge"))
+	_, err := os.Stat(gitCloneReceiptPath("gc-huge"))
+	assert.True(t, os.IsNotExist(err), "oversized receipt must be removed")
+}
+
+func TestReadGitCloneMetadata_RejectsDirectory(t *testing.T) {
+	path := gitCloneReceiptPath("gc-dir")
+	require.NoError(t, os.MkdirAll(path, 0o755))
+	t.Cleanup(func() { _ = os.RemoveAll(path) })
+	assert.Empty(t, readGitCloneMetadata("gc-dir"))
+}
+
+func TestReadGitCloneMetadata_RemovesFileAfterRead(t *testing.T) {
+	writeGitCloneReceipt(t, "gc-rm", sampleGitCloneReceipt)
+	assert.Equal(t, sampleGitCloneReceipt, readGitCloneMetadata("gc-rm"))
+	_, err := os.Stat(gitCloneReceiptPath("gc-rm"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestReadGitCloneMetadata_UnreadableFile(t *testing.T) {
+	writeGitCloneReceipt(t, "gc-unreadable", sampleGitCloneReceipt)
+	path := gitCloneReceiptPath("gc-unreadable")
+	require.NoError(t, os.Chmod(path, 0))
+	t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("process can open mode-000 files")
+	}
+	assert.Empty(t, readGitCloneMetadata("gc-unreadable"))
+}
+
+func TestInjectGitCloneMetadataFileEnv_SetsEnvWhenNilMap(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	step := &spec.Step{ID: "gc-nil-envs"}
+	injectGitCloneMetadataFileEnv(step)
+	require.NotNil(t, step.Envs)
+	// No image → host step → stepPath passes the host path through.
+	assert.Equal(t, gitCloneReceiptPath("gc-nil-envs"), step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"])
+}
+
+func TestInjectGitCloneMetadataFileEnv_SkipsEscapingStepID(t *testing.T) {
+	step := &spec.Step{ID: "../escape", Envs: map[string]string{"HARNESS_GIT_CLONE_METADATA_FILE": "preset"}}
+	injectGitCloneMetadataFileEnv(step)
+	assert.Equal(t, "preset", step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"])
+}
+
+func TestRemoveStaleGitCloneMetadata_RemovesReceipt(t *testing.T) {
+	writeGitCloneReceipt(t, "gc-stale", sampleGitCloneReceipt)
+	removeStaleGitCloneMetadata("gc-stale")
+	_, err := os.Stat(gitCloneReceiptPath("gc-stale"))
+	assert.True(t, os.IsNotExist(err))
+}
+
+func TestPathIsUnder_RelError(t *testing.T) {
+	// Mixed abs/rel cannot produce a relative path; treat as not under the root.
+	assert.False(t, pathIsUnder("/tmp/engine", "relative"))
+}
+
+func TestExecuteRunStep_EarlyReturnClearsStaleGitCloneReceipt(t *testing.T) {
+	id := "gc-early-return"
+	writeGitCloneReceipt(t, id, sampleGitCloneReceipt)
+	// Outputs with no command fails validation, returning before the step runs.
+	req := &api.StartStepRequest{
+		StartStepRequestConfig: api.StartStepRequestConfig{
+			ID:                        id,
+			Kind:                      api.Run,
+			Envs:                      map[string]string{},
+			Outputs:                   []*api.OutputV2{{Key: "k"}},
+			ShowScriptInExecutionLogs: hideScript(),
+			Run:                       api.RunConfig{},
+		},
+	}
+
+	_, _, _, _, _, _, err := executeRunStep(context.Background(), hostEngine(t), req, io.Discard, newTestTiConfig("p", "s"), nil)
+	require.Error(t, err)
+	// The executor reads the receipt after executeRunStep returns, even on error.
+	assert.Empty(t, readGitCloneMetadata(id), "stale receipt must not surface after an early return")
+}
+
+func TestStartStep_SecondPollKeepsGitCloneMetadataAfterFileRemoved(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	id := "gc-poll-twice"
+	t.Cleanup(func() { _ = os.Remove(gitCloneReceiptPath(id)) })
+
+	req := &api.StartStepRequest{
+		StartStepRequestConfig: api.StartStepRequestConfig{
+			ID:                        id,
+			Kind:                      api.Run,
+			Name:                      "clone",
+			WorkingDir:                t.TempDir(),
+			Envs:                      map[string]string{"RECEIPT": sampleGitCloneReceipt},
+			ShowScriptInExecutionLogs: hideScript(),
+			Run: api.RunConfig{
+				Entrypoint: []string{"/bin/sh", "-c"},
+				Command:    []string{`printf %s "$RECEIPT" > "$HARNESS_GIT_CLONE_METADATA_FILE"`},
+			},
+		},
+	}
+
+	exec := NewStepExecutor(hostEngine(t))
+	require.NoError(t, exec.StartStep(context.Background(), req, nil, nopLogClient{}, newTestTiConfig("p", "s"), &api.LogConfig{}))
+
+	var first *api.PollStepResponse
+	done := make(chan struct{})
+	go func() {
+		var err error
+		first, err = exec.PollStep(context.Background(), &api.PollStepRequest{ID: id})
+		assert.NoError(t, err)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("PollStep timed out")
+	}
+	assert.Equal(t, sampleGitCloneReceipt, first.GitCloneMetadata)
+	_, statErr := os.Stat(gitCloneReceiptPath(id))
+	assert.True(t, os.IsNotExist(statErr), "receipt must be removed after collection")
+
+	// The file is gone; the retained step status must still serve the metadata.
+	second, err := exec.PollStep(context.Background(), &api.PollStepRequest{ID: id})
+	require.NoError(t, err)
+	assert.Equal(t, sampleGitCloneReceipt, second.GitCloneMetadata)
+}
+
+func TestStartStep_FreshExecutorReusedStepIDDoesNotReturnStaleReceipt(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	id := "gc-reuse-id"
+	writeGitCloneReceipt(t, id, sampleGitCloneReceipt)
+
+	noWrite := &api.StartStepRequest{
+		StartStepRequestConfig: api.StartStepRequestConfig{
+			ID:                        id,
+			Kind:                      api.Run,
+			Name:                      "clone",
+			WorkingDir:                t.TempDir(),
+			Envs:                      map[string]string{},
+			ShowScriptInExecutionLogs: hideScript(),
+			Run: api.RunConfig{
+				Entrypoint: []string{"/bin/sh", "-c"},
+				Command:    []string{"true"},
+			},
+		},
+	}
+
+	first := startAndPoll(t, noWrite)
+	assert.Empty(t, first.GitCloneMetadata, "stale disk receipt must not be returned")
+
+	writeGitCloneReceipt(t, id, `{"commitSha":"stale-again"}`)
+	second := startAndPoll(t, noWrite)
+	assert.Empty(t, second.GitCloneMetadata, "fresh executor must not pick up a leftover receipt")
+}
+
+func TestStartStep_PollIgnoresPresetEnvPathAndReadsEngineOwnedFile(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	id := "gc-start-custom"
+	t.Cleanup(func() { _ = os.Remove(gitCloneReceiptPath(id)) })
+	custom := filepath.Join(t.TempDir(), "receipt.json")
+	require.NoError(t, os.WriteFile(custom, []byte(`{"commitSha":"from-preset-env"}`), 0o600))
+
+	req := &api.StartStepRequest{
+		StartStepRequestConfig: api.StartStepRequestConfig{
+			ID:         id,
+			Kind:       api.Run,
+			Name:       "clone",
+			WorkingDir: t.TempDir(),
+			Envs: map[string]string{
+				"RECEIPT":                         sampleGitCloneReceipt,
+				"HARNESS_GIT_CLONE_METADATA_FILE": custom,
+			},
+			ShowScriptInExecutionLogs: hideScript(),
+			Run: api.RunConfig{
+				Entrypoint: []string{"/bin/sh", "-c"},
+				Command:    []string{`printf %s "$RECEIPT" > "$HARNESS_GIT_CLONE_METADATA_FILE"`},
+			},
+		},
+	}
+
+	resp := startAndPoll(t, req)
+	// The preset path is overwritten with the engine-owned one, so the write
+	// lands where the reader looks and the decoy at the custom path is ignored.
+	assert.Equal(t, sampleGitCloneReceipt, resp.GitCloneMetadata)
 }

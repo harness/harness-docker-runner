@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -427,13 +429,70 @@ func convertStatus(status StepStatus) *api.PollStepResponse {
 	return r
 }
 
-// readGitCloneMetadata reads the raw JSON the drone-git image wrote to
-// HARNESS_GIT_CLONE_METADATA_FILE (repo URL + commit SHA) and returns it
-// unparsed - parsing happens on the manager. Returns "" when the step did not write
-// clone metadata (non-clone image, or marker env absent) or the file is unreadable.
-func readGitCloneMetadata(stepID string) string {
-	data, err := os.ReadFile(fmt.Sprintf("%s/%s-git-clone-metadata.json", pipeline.GetSharedVolPath(), stepID))
+const (
+	gitCloneMetadataFileSuffix = "-git-clone-metadata.json"
+	// Receipt JSON is a handful of fields (URL, SHA, branch). Anything larger
+	// is treated as invalid so a junk file cannot inflate engine memory.
+	maxGitCloneMetadataBytes = 64 << 10
+)
+
+func gitCloneMetadataHostPath(stepID string) (string, bool) {
+	if stepID == "" || stepID != filepath.Base(stepID) {
+		return "", false
+	}
+	shared := filepath.Clean(pipeline.GetSharedVolPath())
+	path := filepath.Clean(filepath.Join(shared, stepID+gitCloneMetadataFileSuffix))
+	if !pathIsUnder(shared, path) {
+		return "", false
+	}
+	return path, true
+}
+
+func pathIsUnder(root, path string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func removeStaleGitCloneMetadata(stepID string) {
+	if path, ok := gitCloneMetadataHostPath(stepID); ok {
+		_ = os.Remove(path)
+	}
+}
+
+func injectGitCloneMetadataFileEnv(step *spec.Step) {
+	path, ok := gitCloneMetadataHostPath(step.ID)
+	if !ok {
+		return
+	}
+	if step.Envs == nil {
+		step.Envs = map[string]string{}
+	}
+	step.Envs["HARNESS_GIT_CLONE_METADATA_FILE"] = stepPath(step, path)
+}
+
+// readGitCloneMetadata reads the raw JSON the drone-git image wrote a
+func readGitCloneMetadata(stepID string) string {
+	path, ok := gitCloneMetadataHostPath(stepID)
+	if !ok {
+		return ""
+	}
+	defer os.Remove(path) //nolint:errcheck
+
+	// Check and read one descriptor, so the path cannot be swapped between them.
+	f, err := openRegularNoFollow(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() <= 0 || info.Size() > maxGitCloneMetadataBytes {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxGitCloneMetadataBytes+1))
+	if err != nil || int64(len(data)) > maxGitCloneMetadataBytes {
 		return ""
 	}
 	return string(data)
