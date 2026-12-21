@@ -379,6 +379,13 @@ func TestRemoveStaleGitCloneMetadata_UnremovablePathReturnsError(t *testing.T) {
 	assert.Error(t, removeStaleGitCloneMetadata("gc-stuck-dir"))
 }
 
+func TestRemoveStaleGitCloneMetadata_RejectsInvalidStepID(t *testing.T) {
+	// An empty or escaping step ID yields no receipt path, so there is nothing
+	// to remove and cleanup is a no-op.
+	assert.NoError(t, removeStaleGitCloneMetadata(""))
+	assert.NoError(t, removeStaleGitCloneMetadata("../escape"))
+}
+
 func TestPathIsUnder_RelError(t *testing.T) {
 	// Mixed abs/rel cannot produce a relative path; treat as not under the root.
 	assert.False(t, pathIsUnder("/tmp/engine", "relative"))
