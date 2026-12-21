@@ -30,9 +30,8 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	start := time.Now()
 	telemetry := &types.TelemetryData{}
 	step := toStep(r)
-	// Before anything that can return early: a failed run leaves no receipt,
-	// and the executor still reads whatever a previous attempt left behind.
-	removeStaleGitCloneMetadata(r.ID)
+	// Stale-receipt cleanup is owned by StartStep: it runs before executeStep
+	// and its result decides whether a post-run receipt may be collected.
 	step.Command = r.Run.Command
 	step.Entrypoint = r.Run.Entrypoint
 

@@ -358,9 +358,25 @@ func TestInjectGitCloneMetadataFileEnv_SkipsEscapingStepID(t *testing.T) {
 
 func TestRemoveStaleGitCloneMetadata_RemovesReceipt(t *testing.T) {
 	writeGitCloneReceipt(t, "gc-stale", sampleGitCloneReceipt)
-	removeStaleGitCloneMetadata("gc-stale")
+	require.NoError(t, removeStaleGitCloneMetadata("gc-stale"))
 	_, err := os.Stat(gitCloneReceiptPath("gc-stale"))
 	assert.True(t, os.IsNotExist(err))
+}
+
+func TestRemoveStaleGitCloneMetadata_MissingReceiptIsNil(t *testing.T) {
+	assert.NoError(t, removeStaleGitCloneMetadata("gc-stale-missing"))
+}
+
+func TestRemoveStaleGitCloneMetadata_UnremovablePathReturnsError(t *testing.T) {
+	// A non-empty directory at the receipt path cannot be removed by os.Remove.
+	path := gitCloneReceiptPath("gc-stuck-dir")
+	require.NoError(t, os.MkdirAll(path, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "payload"), []byte("x"), 0o644))
+	t.Cleanup(func() {
+		_ = os.Remove(filepath.Join(path, "payload"))
+		_ = os.Remove(path)
+	})
+	assert.Error(t, removeStaleGitCloneMetadata("gc-stuck-dir"))
 }
 
 func TestPathIsUnder_RelError(t *testing.T) {
@@ -368,7 +384,8 @@ func TestPathIsUnder_RelError(t *testing.T) {
 	assert.False(t, pathIsUnder("/tmp/engine", "relative"))
 }
 
-func TestExecuteRunStep_EarlyReturnClearsStaleGitCloneReceipt(t *testing.T) {
+func TestStartStep_EarlyReturnClearsStaleGitCloneReceipt(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
 	id := "gc-early-return"
 	writeGitCloneReceipt(t, id, sampleGitCloneReceipt)
 	// Outputs with no command fails validation, returning before the step runs.
@@ -383,10 +400,42 @@ func TestExecuteRunStep_EarlyReturnClearsStaleGitCloneReceipt(t *testing.T) {
 		},
 	}
 
-	_, _, _, _, _, _, err := executeRunStep(context.Background(), hostEngine(t), req, io.Discard, newTestTiConfig("p", "s"), nil)
-	require.Error(t, err)
-	// The executor reads the receipt after executeRunStep returns, even on error.
-	assert.Empty(t, readGitCloneMetadata(id), "stale receipt must not surface after an early return")
+	resp := startAndPoll(t, req)
+	assert.Empty(t, resp.GitCloneMetadata, "stale receipt must not surface after an early return")
+}
+
+func TestStartStep_OmitsGitCloneMetadataWhenStaleReceiptCannotBeRemoved(t *testing.T) {
+	require.NoError(t, os.MkdirAll(pipeline.GetSharedVolPath(), 0o755))
+	id := "gc-stuck"
+	writeGitCloneReceipt(t, id, sampleGitCloneReceipt)
+
+	// Inject an unlink failure: the leftover receipt stays readable, but the
+	// pre-run cleanup cannot remove it. Deterministic on every platform.
+	origRemove := osRemove
+	osRemove = func(string) error { return fmt.Errorf("injected unlink failure") }
+	t.Cleanup(func() { osRemove = origRemove })
+
+	req := &api.StartStepRequest{
+		StartStepRequestConfig: api.StartStepRequestConfig{
+			ID:                        id,
+			Kind:                      api.Run,
+			Name:                      "clone",
+			WorkingDir:                t.TempDir(),
+			Envs:                      map[string]string{},
+			ShowScriptInExecutionLogs: hideScript(),
+			Run: api.RunConfig{
+				Entrypoint: []string{"/bin/sh", "-c"},
+				Command:    []string{"true"},
+			},
+		},
+	}
+
+	resp := startAndPoll(t, req)
+	// The step itself succeeds; only the untrustworthy receipt is dropped.
+	assert.True(t, resp.Exited)
+	assert.Equal(t, 0, resp.ExitCode)
+	assert.Empty(t, resp.Error)
+	assert.Empty(t, resp.GitCloneMetadata, "an unremovable stale receipt must not be attributed to this step")
 }
 
 func TestStartStep_SecondPollKeepsGitCloneMetadataAfterFileRemoved(t *testing.T) {

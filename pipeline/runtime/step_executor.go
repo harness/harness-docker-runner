@@ -90,8 +90,21 @@ func (e *StepExecutor) StartStep(ctx context.Context, r *api.StartStepRequest, s
 		stderrLogPath := getStderrLogFilePath(r.ID)
 		defer cleanupLogFiles(stdoutLogPath, stderrLogPath)
 
+		// Before the step runs, drop any receipt a previous attempt of this step
+		// ID left behind. If the leftover cannot be removed, a receipt collected
+		// after the run cannot be trusted as fresh, so metadata is omitted for
+		// this attempt rather than attributing a previous checkout to this step.
+		staleCleanupErr := removeStaleGitCloneMetadata(r.ID)
+
 		state, outputs, artifact, outputV2, optimizationState, telemetry, logStats, stepErr := e.executeStep(r, secrets, client, tiConfig, logConfig)
-		gitCloneMetadata := readGitCloneMetadata(r.ID)
+
+		var gitCloneMetadata string
+		if staleCleanupErr == nil {
+			gitCloneMetadata = readGitCloneMetadata(r.ID)
+		} else {
+			logrus.WithError(staleCleanupErr).WithField("step_id", r.ID).
+				Warnln("could not remove stale git clone metadata file; omitting git clone metadata for this step")
+		}
 
 		// Post annotations to Pipeline Service if step succeeded and feature is enabled
 		ffEnabled := isAnnotationsEnabled(r.StartStepRequestConfig.Envs)
@@ -456,10 +469,23 @@ func pathIsUnder(root, path string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-func removeStaleGitCloneMetadata(stepID string) {
-	if path, ok := gitCloneMetadataHostPath(stepID); ok {
-		_ = os.Remove(path)
+// osRemove is os.Remove; tests replace it to inject cleanup failures.
+var osRemove = os.Remove
+
+// removeStaleGitCloneMetadata drops a leftover receipt from a previous
+// execution of this step ID, so a run that writes nothing cannot surface
+// stale metadata. A nil return means no stale receipt remains; a non-nil
+// error means the leftover may still be present, and any receipt collected
+// for this attempt must be treated as stale.
+func removeStaleGitCloneMetadata(stepID string) error {
+	path, ok := gitCloneMetadataHostPath(stepID)
+	if !ok {
+		return nil
 	}
+	if err := osRemove(path); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func injectGitCloneMetadataFileEnv(step *spec.Step) {

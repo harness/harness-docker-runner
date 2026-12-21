@@ -102,9 +102,20 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 			WithField("step_id", s.ID).Traceln("starting polling for step response")
 
 		pollResp, err := stageData.StepExecutor.PollStep(ctx, &api.PollStepRequest{ID: s.ID})
-		logger.FromRequest(r).WithField("stage_id", s.StageRuntimeID).
-			WithField("step_id", s.ID).WithField("poll_response", pollResp).
-			Traceln("received polling response")
+		// Log only an allowlisted summary: the response carries the opaque git
+		// clone receipt, which is unvalidated step output and must stay out of
+		// runner diagnostics. The raw receipt goes only in the wire response.
+		pollLog := logger.FromRequest(r).WithField("stage_id", s.StageRuntimeID).
+			WithField("step_id", s.ID).
+			WithField("exit_code", pollResp.ExitCode).
+			WithField("exited", pollResp.Exited).
+			WithField("oom_killed", pollResp.OOMKilled).
+			WithField("has_error", pollResp.Error != "").
+			WithField("has_git_clone_metadata", pollResp.GitCloneMetadata != "")
+		if err != nil {
+			pollLog = pollLog.WithError(err)
+		}
+		pollLog.Traceln("received polling response")
 		if err != nil {
 			WriteJSON(w, convert(err), http.StatusOK)
 			return
