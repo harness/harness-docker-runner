@@ -30,6 +30,8 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	start := time.Now()
 	telemetry := &types.TelemetryData{}
 	step := toStep(r)
+	// Stale-receipt cleanup is owned by StartStep: it runs before executeStep
+	// and its result decides whether a post-run receipt may be collected.
 	step.Command = r.Run.Command
 	step.Entrypoint = r.Run.Entrypoint
 
@@ -85,6 +87,8 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 
 	artifactFile := fmt.Sprintf("%s/%s-artifact", pipeline.GetSharedVolPath(), step.ID)
 	step.Envs["PLUGIN_ARTIFACT_FILE"] = stepPath(step, artifactFile)
+
+	injectGitCloneMetadataFileEnv(step)
 
 	exited, err := engine.Run(ctx, step, out, capture)
 	timeTakenMs := time.Since(start).Milliseconds()

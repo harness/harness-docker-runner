@@ -72,7 +72,7 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 
 		// Set annotations service credentials if config is present
 		if s.StartStepRequestConfig.AnnotationsConfig != nil && s.StartStepRequestConfig.AnnotationsConfig.URL != "" {
-			
+
 			// Add annotations token to secrets FIRST for log masking
 			if s.StartStepRequestConfig.AnnotationsConfig.Token != "" {
 				s.Secrets = append(s.Secrets, s.StartStepRequestConfig.AnnotationsConfig.Token)
@@ -85,7 +85,7 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 			s.StartStepRequestConfig.Envs["HARNESS_ANNOTATIONS_SERVICE_ENDPOINT"] = s.StartStepRequestConfig.AnnotationsConfig.URL
 			s.StartStepRequestConfig.Envs["HARNESS_ANNOTATIONS_SERVICE_TOKEN"] = s.StartStepRequestConfig.AnnotationsConfig.Token
 		}
-		
+
 		// Append all secrets (including annotations token) to stage state for masking
 		stageData.State.AppendSecrets(s.Secrets)
 
@@ -102,9 +102,7 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 			WithField("step_id", s.ID).Traceln("starting polling for step response")
 
 		pollResp, err := stageData.StepExecutor.PollStep(ctx, &api.PollStepRequest{ID: s.ID})
-		logger.FromRequest(r).WithField("stage_id", s.StageRuntimeID).
-			WithField("step_id", s.ID).WithField("poll_response", pollResp).
-			Traceln("received polling response")
+		logPollResponse(r, s.StageRuntimeID, s.ID, pollResp, err)
 		if err != nil {
 			WriteJSON(w, convert(err), http.StatusOK)
 			return
@@ -117,6 +115,24 @@ func HandleStartStep(config *config.Config) http.HandlerFunc {
 			WithField("time", time.Now().Format(time.RFC3339)).
 			Infoln("api: successfully completed step execution")
 	}
+}
+
+// logPollResponse logs only an allowlisted summary of the poll response: the
+// response carries the opaque git clone receipt, which is unvalidated step
+// output and must stay out of runner diagnostics. The raw receipt goes only
+// in the wire response.
+func logPollResponse(r *http.Request, stageID, stepID string, pollResp *api.PollStepResponse, pollErr error) {
+	pollLog := logger.FromRequest(r).WithField("stage_id", stageID).
+		WithField("step_id", stepID).
+		WithField("exit_code", pollResp.ExitCode).
+		WithField("exited", pollResp.Exited).
+		WithField("oom_killed", pollResp.OOMKilled).
+		WithField("has_error", pollResp.Error != "").
+		WithField("has_git_clone_metadata", pollResp.GitCloneMetadata != "")
+	if pollErr != nil {
+		pollLog = pollLog.WithError(pollErr)
+	}
+	pollLog.Traceln("received polling response")
 }
 
 func convert(err error) api.PollStepResponse {
