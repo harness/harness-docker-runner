@@ -36,6 +36,7 @@ func executeRunTestsV2Step(ctx context.Context, engine *engine.Engine, r *api.St
 	log := logrus.New()
 	log.Out = out
 	step := toStep(r)
+	coverageMarker := setCoverageTelemetryEnv(step)
 	optimizationState := types.DISABLED
 	step.Entrypoint = r.RunTestsV2.Entrypoint
 	if len(r.RunTestsV2.Command) == 0 {
@@ -107,6 +108,7 @@ func executeRunTestsV2Step(ctx context.Context, engine *engine.Engine, r *api.St
 
 	// Parse and upload savings to TI
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, r.Envs, telemetry, r.Kind.String())
+	fillCoverageTelemetry(coverageMarker, telemetry)
 
 	artifact, _ := fetchArtifactDataFromArtifactFile(artifactFile, out)
 	leSummaryOutputsV2 := report.GetSummaryOutputsV2(summaryOutputs, r.Envs)

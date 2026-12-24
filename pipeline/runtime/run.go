@@ -34,6 +34,11 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 	// and its result decides whether a post-run receipt may be collected.
 	step.Command = r.Run.Command
 	step.Entrypoint = r.Run.Entrypoint
+	// Plugin steps also run here, without a command; coverage uploads only come from Run steps.
+	var coverageMarker string
+	if len(step.Command) > 0 {
+		coverageMarker = setCoverageTelemetryEnv(step)
+	}
 
 	optimizationState := types.DISABLED
 	if (len(r.OutputVars) > 0 || len(r.Outputs) > 0) && (len(step.Entrypoint) == 0 || len(step.Command) == 0) {
@@ -97,6 +102,7 @@ func executeRunStep(ctx context.Context, engine *engine.Engine, r *api.StartStep
 
 	// Parse and upload savings to TI
 	optimizationState = savings.ParseAndUploadSavings(ctx, r.WorkingDir, log, step.Name, checkStepSuccess(exited, err), timeTakenMs, tiConfig, r.Envs, telemetry, r.Kind.String())
+	fillCoverageTelemetry(coverageMarker, telemetry)
 
 	//only for git-clone-step
 	if buildLangFile, found := r.Envs["PLUGIN_BUILD_TOOL_FILE"]; found {

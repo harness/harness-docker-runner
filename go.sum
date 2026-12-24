@@ -158,8 +158,8 @@ github.com/harness/godotenv/v4 v4.0.2 h1:w1ejcvR28wP67gKoMQ2aKRf+kI0Xorg/BetCwoG
 github.com/harness/godotenv/v4 v4.0.2/go.mod h1:qpW/aRsktzrskWfKSHclHlvIp6+DJlmlYZXHQT+HBlE=
 github.com/harness/lite-engine v0.5.228 h1:j8VQKm3wC6YsKTIjKKl5r9MTqb2AipDx0tKj6b+pziw=
 github.com/harness/lite-engine v0.5.228/go.mod h1:ThDnkIAySdAjHA6cUHPqUZXj5o/R2m1PgLQo8ZAHlG4=
-github.com/harness/ti-client v0.0.0-20261027203846-4638611a07fd h1:FL5+MMJrYngMRyk0vCk1hy9COPj1zwM4rFs8qj2qlco=
-github.com/harness/ti-client v0.0.0-20261027203846-4638611a07fd/go.mod h1:DLVgJTI0Jo5rQPl2cUIEzLl5ltVTXmzTk0aRh0ZIH8s=
+github.com/harness/ti-client v0.0.0-20261221133332-8ea40dae4d0a h1:4LFbM0SHuOXnf0/KWr+7VEpHbO9yvXxSAR+oSe+z5t4=
+github.com/harness/ti-client v0.0.0-20261221133332-8ea40dae4d0a/go.mod h1:DLVgJTI0Jo5rQPl2cUIEzLl5ltVTXmzTk0aRh0ZIH8s=
 github.com/hashicorp/errwrap v1.0.0/go.mod h1:YH+1FKiLXxHSkmPseP+kNlulaMuP3n2brvKWEqk/Jc4=
 github.com/hashicorp/errwrap v1.1.0 h1:OxrOeh75EUXMY8TBjag2fzXGZ40LB6IKw45YeGUDY2I=
 github.com/hashicorp/errwrap v1.1.0/go.mod h1:YH+1FKiLXxHSkmPseP+kNlulaMuP3n2brvKWEqk/Jc4=

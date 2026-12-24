@@ -26,7 +26,7 @@ require (
 require (
 	github.com/dchest/uniuri v0.0.0-20200228104902-7aecb25e1fe5
 	github.com/harness/lite-engine v0.5.228
-	github.com/harness/ti-client v0.0.0-20261027203846-4638611a07fd
+	github.com/harness/ti-client v0.0.0-20261221133332-8ea40dae4d0a
 	github.com/wings-software/dlite v1.0.0-rc.15
 )
 
